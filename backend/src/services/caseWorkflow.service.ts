@@ -4,19 +4,25 @@ import { messageService } from "./message.service";
 import { informationCheckerService } from "./informationChecker.service";
 import { knowledgeService } from "./knowledge.service";
 import { titleService } from "./title.service";
-import { formatConversation } from "../utils/conversationFormatter";
+import { retrievalQueryService } from "./retrievalQuery.service";
+import {
+  dropCurrentMessageFromHistory,
+  formatConversation,
+} from "../utils/conversationFormatter";
 import { formatRequirements } from "../utils/requirementFormatter";
 import { CONSUMER_INFORMATION_REQUIREMENTS } from "../knowledge/consumer/consumer.fields";
-import { llmService } from "./llm.service";
-import { ragService } from "./rag.service";
-import { retrievalQueryService } from "./retrievalQuery.service";
-
+import { ragAnswerService } from "./ragAnswer.service";
 import { CASE_ANSWER_PROMPT } from "../prompts/caseAnswer.prompt";
-import { formatCaseAnswerPrompt } from "../utils/caseAnswerFormatter";
+import { StreamHandlers } from "../types/stream.types";
 
 import { logger } from "../logger";
 class CaseWorkflowService {
-  async handle(userId: string, conversationId: string | null, message: string) {
+  async handle(
+    userId: string,
+    conversationId: string | null,
+    message: string,
+    handlers?: StreamHandlers,
+  ) {
     const workflowTimer = logger.startTimer();
 
     logger.info("Starting Case Workflow", {
@@ -49,17 +55,11 @@ class CaseWorkflowService {
     }
 
     // 2. Save user message
-    const saveMessageTimer = logger.startTimer();
-
     await messageService.createUserMessage(conversation.id, message);
 
-    saveMessageTimer.done("User message saved");
-
-    // 3. Load conversation with messages
-    const loadConversationTimer = logger.startTimer();
-
+    // 3. Load conversation with messages (scoped to the owner)
     const conversationWithMessages =
-      await conversationRepository.findByIdWithMessages(conversation.id);
+      await conversationRepository.findByIdWithMessages(conversation.id, userId);
 
     if (!conversationWithMessages) {
       logger.error("Conversation not found", {
@@ -69,109 +69,119 @@ class CaseWorkflowService {
       throw new Error("Conversation not found.");
     }
 
-    loadConversationTimer.done("Conversation loaded", {
-      messageCount: conversationWithMessages.messages.length,
-    });
-
-    // 4. Format conversation
+    // 4. Format conversation (previous turns only — the current message is
+    //    rendered separately, and duplicating it risks provider size limits)
     const formattedConversation = formatConversation(
-      conversationWithMessages.messages,
+      dropCurrentMessageFromHistory(
+        conversationWithMessages.messages,
+        message,
+      ),
     );
 
-    // 5. Information Checker
-    const checkerTimer = logger.startTimer();
+    // 5. Information Checker + retrieval query in parallel.
+    // Both need FULL context: history + CURRENT message (the follow-up
+    // "what to do now" is legally meaningful only with its case memory).
+    // formattedConversation is history without current (to avoid double-count
+    // in the final prompt), so we build a retrieval input that includes it.
+    const retrievalInput = formattedConversation
+      ? `${formattedConversation}\n\nUSER (current):\n${message}`
+      : `USER:\n${message}`;
 
-    const check = await informationCheckerService.check(
-      formattedConversation,
-      formatRequirements(CONSUMER_INFORMATION_REQUIREMENTS),
-    );
+    handlers?.onStatus?.("Checking case details\u2026");
 
-    checkerTimer.done("Information Checker completed", check);
+    const [check, retrievalQuery] = await Promise.all([
+      informationCheckerService.check(
+        retrievalInput,
+        formatRequirements(CONSUMER_INFORMATION_REQUIREMENTS),
+      ),
+      retrievalQueryService.generate(retrievalInput),
+    ]);
 
-    // 6. Ask follow-up question
+    // 6. Ask follow-up question — MVP generic: only ask if truly insufficient
+    // If the current user message alone is understandable by Gemini/Groq
+    // (any type: seller, company, product, issue, date, etc.), answer directly.
+    const isSufficientQuestion = (msg: string): boolean => {
+      const t = msg.trim().toLowerCase();
+      if (t.length < 12) return false;
+      const greetings = new Set(["hi", "hello", "hey", "help", "help me", "test", "hey there", "hii", "hello sir"]);
+      if (greetings.has(t)) return false;
+      const words = t.split(/\s+/).filter(Boolean);
+      if (words.length < 4) return false;
+      return true;
+    };
+
     if (!check.readyForRag) {
-      logger.info("Information incomplete");
+      // Generic bypass for ANY field: if user question is sufficient, don't block
+      if (isSufficientQuestion(message)) {
+        logger.info("Checker said not ready but user question is sufficient for any type — forcing RAG (generic)", {
+          missingFields: check.missingFields,
+          messagePreview: message.slice(0, 80),
+        });
+        // Fall through to RAG
+      } else {
+        logger.info("Information incomplete", { missingFields: check.missingFields });
 
-      const nextRequirement = knowledgeService.getNextRequirement(
-        check.missingFields,
-      );
+        // Filter out fields we have already asked in this conversation to avoid
+        // repeating the exact same question ("Who sold the product?" x3).
+        const alreadyAskedIds = new Set(
+          conversationWithMessages.messages
+            .filter((m) => m.role === "ASSISTANT")
+            .map((m) => {
+              const match = CONSUMER_INFORMATION_REQUIREMENTS.find((r) => r.question === m.content);
+              return match?.id;
+            })
+            .filter(Boolean) as string[],
+        );
 
-      logger.info("Next question selected", {
-        field: nextRequirement.id,
-      });
+        const filteredMissing = check.missingFields.filter((id) => !alreadyAskedIds.has(id));
 
-      const assistantMessage = await messageService.createAssistantMessage(
-        conversation.id,
-        nextRequirement.question,
-      );
+        if (filteredMissing.length === 0) {
+          logger.info("All remaining missing fields were already asked — forcing RAG for MVP");
+          // Fall through to RAG instead of repeating same question
+        } else {
+          const nextRequirement = knowledgeService.getNextRequirement(filteredMissing);
 
-      logger.info("Follow-up question stored");
+          logger.info("Next question selected", {
+            field: nextRequirement.id,
+          });
 
-      workflowTimer.done("Case Workflow completed");
+          const assistantMessage = await messageService.createAssistantMessage(
+            conversation.id,
+            nextRequirement.question,
+          );
 
-      return {
-        conversationId: conversation.id,
-        readyForRag: false,
-        reply: assistantMessage.content,
-      };
+          logger.info("Follow-up question stored");
+
+          workflowTimer.done("Case Workflow completed");
+
+          return {
+            conversationId: conversation.id,
+            readyForRag: false,
+            reply: assistantMessage.content,
+          };
+        }
+      }
     }
 
-    // 7. Ready for RAG
-    // 7. Generate retrieval query
+    // 7. Ready for RAG: retrieve legal context and generate grounded answer
     logger.info("Information complete");
     logger.info("Ready for RAG");
 
-    const retrievalQueryTimer = logger.startTimer();
-
-    const retrievalQuery = await retrievalQueryService.generate(
-      formattedConversation,
-    );
-
-    retrievalQueryTimer.done("Retrieval query generated", {
-      retrievalQuery,
-    });
-
-    // 8. Retrieve relevant legal context
-    const ragTimer = logger.startTimer();
-
-    const ragResponse = await ragService.query(retrievalQuery);
-
-    ragTimer.done("RAG retrieval completed", {
-      resultCount: ragResponse.results.length,
-    });
-
-    // 9. Build final answer prompt
-    const answerPrompt = formatCaseAnswerPrompt({
-      conversation: formattedConversation,
+    const result = await ragAnswerService.retrieveAndAnswer({
+      userId,
+      conversationId: conversation.id,
       currentMessage: message,
-      retrievedResults: ragResponse.results,
-    });
-
-    // 10. Generate final answer
-    const llmTimer = logger.startTimer();
-
-    const answer = await llmService.generate({
       systemPrompt: CASE_ANSWER_PROMPT,
-      userPrompt: answerPrompt,
+      formattedConversation,
+      retrievalQuery,
+      onStatus: handlers?.onStatus,
+      onToken: handlers?.onToken,
+      signal: handlers?.signal,
     });
-
-    llmTimer.done("Case answer generated");
-
-    // 11. Save assistant response
-    const assistantMessage = await messageService.createAssistantMessage(
-      conversation.id,
-      answer,
-    );
-
-    logger.info("Assistant response stored");
 
     workflowTimer.done("Case Workflow completed");
 
-    return {
-      conversationId: conversation.id,
-      readyForRag: true,
-      reply: assistantMessage.content,
-    };
+    return result;
   }
 }
 

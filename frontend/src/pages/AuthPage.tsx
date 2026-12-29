@@ -8,7 +8,6 @@ import {
   Lock,
   Eye,
   EyeOff,
-  ShieldCheck,
   CheckCircle2,
   XCircle,
   ArrowRight,
@@ -97,7 +96,8 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onAuthenticate }) => {
     }
 
     setIsSubmitting(true);
-    
+    let registered = false;
+
     try{
       if(view==="login"){
         const data=await login(email,password);
@@ -110,6 +110,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onAuthenticate }) => {
 
       else if(view==="signup"){
         await register(email,password);
+        registered = true;
         const data=await login(email,password);
         localStorage.setItem(STORAGE_KEYS.token, data.accessToken);
         onAuthenticate({
@@ -120,7 +121,11 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onAuthenticate }) => {
     }
     catch(error){
       console.error("Authentication failed:", error);
-      setError(getApiErrorMessage(error, "Invalid email or password."));
+      if (registered) {
+        setError("Account created successfully. Please log in with your credentials.");
+      } else {
+        setError(getApiErrorMessage(error, "Invalid email or password."));
+      }
     }
     finally{
       setIsSubmitting(false)
@@ -219,18 +224,6 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onAuthenticate }) => {
 
             {/* Value Highlights */}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-              <div className="bg-white p-5 rounded-xl border border-neutral-200 shadow-2xs flex flex-col justify-between">
-                <div className="w-9 h-9 rounded-lg bg-[#EAF1F8] text-[#1E3A5F] flex items-center justify-center mb-3">
-                  <ShieldCheck className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="font-bold text-neutral-900 text-sm mb-1">CPA 2019 Citations</h3>
-                  <p className="text-xs text-neutral-600 leading-relaxed">
-                    Verified legal citations with exact section numbers and statute references.
-                  </p>
-                </div>
-              </div>
-
               <div className="bg-white p-5 rounded-xl border border-neutral-200 shadow-2xs flex flex-col justify-between">
                 <div className="w-9 h-9 rounded-lg bg-[#EAF1F8] text-[#1E3A5F] flex items-center justify-center mb-3">
                   <FileText className="w-5 h-5" />
@@ -409,9 +402,9 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onAuthenticate }) => {
                     {/* Strength Progress Bar */}
                     <div className="grid grid-cols-4 gap-1 h-1.5 w-full">
                       <div className={`rounded-full transition-colors ${satisfiedCount >= 1 ? strength.color : 'bg-neutral-200'}`} />
+                      <div className={`rounded-full transition-colors ${satisfiedCount >= 2 ? strength.color : 'bg-neutral-200'}`} />
                       <div className={`rounded-full transition-colors ${satisfiedCount >= 3 ? strength.color : 'bg-neutral-200'}`} />
                       <div className={`rounded-full transition-colors ${satisfiedCount >= 4 ? strength.color : 'bg-neutral-200'}`} />
-                      <div className={`rounded-full transition-colors ${satisfiedCount >= 5 ? strength.color : 'bg-neutral-200'}`} />
                     </div>
 
                     {/* Requirements checklist */}

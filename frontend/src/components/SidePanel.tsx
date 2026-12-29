@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { useNavigate, useLocation } from 'react-router-dom';
 import {
   Scale,
   Plus,
@@ -6,6 +7,7 @@ import {
   MessageCircle,
   X,
   PanelLeftOpen,
+  Calculator,
 } from 'lucide-react';
 import { useConversation } from '../store/ChatContext';
 
@@ -17,6 +19,8 @@ export const SidePanel: React.FC<SidePanelProps> = ({ user }) => {
   const { state, openConversation, newChat } = useConversation();
   const [isMinimized, setIsMinimized] = useState(false);
   const [query, setQuery] = useState('');
+  const navigate = useNavigate();
+  const location = useLocation();
 
   const { conversations, conversationId } = state;
 
@@ -63,7 +67,10 @@ export const SidePanel: React.FC<SidePanelProps> = ({ user }) => {
       {/* New Chat */}
       <div className="px-3 pt-2">
         <button
-          onClick={newChat}
+          onClick={() => {
+            newChat();
+            navigate('/chat');
+          }}
           className="w-full flex items-center justify-center gap-2 px-3 py-2.5 rounded-lg bg-white border border-neutral-300 shadow-2xs text-sm font-medium text-neutral-900 hover:bg-neutral-50 transition-colors cursor-pointer"
         >
           <Plus className="w-4 h-4" />
@@ -84,6 +91,35 @@ export const SidePanel: React.FC<SidePanelProps> = ({ user }) => {
         </div>
       </div>
 
+      {/* Tools */}
+      <div className="px-3 pt-3">
+        <p className="px-2 text-[11px] font-medium uppercase tracking-wider text-neutral-500 mb-1">
+          Tools
+        </p>
+        <button
+          onClick={() => navigate('/chat')}
+          className={`w-full flex items-center gap-2.5 px-2 py-2 rounded-lg text-sm cursor-pointer transition-colors ${
+            location.pathname === '/chat'
+              ? 'bg-[#EAF1F8] text-[#1E3A5F] font-medium'
+              : 'text-neutral-700 hover:bg-neutral-100 hover:text-neutral-900'
+          }`}
+        >
+          <MessageCircle className="w-4 h-4 shrink-0 text-neutral-400" />
+          Chat
+        </button>
+        <button
+          onClick={() => navigate('/calculators')}
+          className={`w-full flex items-center gap-2.5 px-2 py-2 rounded-lg text-sm cursor-pointer transition-colors ${
+            location.pathname === '/calculators'
+              ? 'bg-[#EAF1F8] text-[#1E3A5F] font-medium'
+              : 'text-neutral-700 hover:bg-neutral-100 hover:text-neutral-900'
+          }`}
+        >
+          <Calculator className="w-4 h-4 shrink-0 text-neutral-400" />
+          Calculators
+        </button>
+      </div>
+
       {/* Recent chats */}
       <div className="flex-1 overflow-y-auto px-3 pt-3 pb-2 space-y-0.5">
         <p className="px-2 text-[11px] font-medium uppercase tracking-wider text-neutral-500 mb-1">
@@ -95,8 +131,23 @@ export const SidePanel: React.FC<SidePanelProps> = ({ user }) => {
           filteredChats.map((chat) => (
             <div
               key={chat.conversation_id}
-              onClick={() => openConversation(chat.conversation_id)}
-              className={`flex items-start gap-2.5 px-2 py-2 rounded-lg text-sm cursor-pointer transition-colors ${
+              role="button"
+              tabIndex={0}
+              aria-current={
+                conversationId === chat.conversation_id ? 'true' : undefined
+              }
+              onClick={() => {
+                openConversation(chat.conversation_id);
+                navigate('/chat');
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  openConversation(chat.conversation_id);
+                  navigate('/chat');
+                }
+              }}
+              className={`flex items-start gap-2.5 px-2 py-2 rounded-lg text-sm cursor-pointer transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1E3A5F] ${
                 conversationId === chat.conversation_id
                   ? 'bg-[#EAF1F8] text-[#1E3A5F] font-medium'
                   : 'text-neutral-700 hover:bg-neutral-100 hover:text-neutral-900'
