@@ -1023,13 +1023,13 @@ def test_routing_floor_reserves_slots() -> None:
         "definition.consumer_rights" in ids,
         f"got {ids}",
     )
+    # definition.consumer_rights now also ranks through BM25 (the unreviewed
+    # example cards were removed from the BM25 index), so it legitimately
+    # reports origin "retrieved". What still must hold is that the floor
+    # admitted the routed concept search did NOT already find, marked routed.
     check(
-        "and it is marked as routed, not as a search hit",
-        any(
-            row["id"] == "definition.consumer_rights"
-            and row["origin"] == "routed_card"
-            for row in report["results"]
-        ),
+        "and the floor marks a card it reserved as routed, not as a search hit",
+        any(row["origin"] == "routed_card" for row in report["results"]),
         f"got {report['results']}",
     )
 
